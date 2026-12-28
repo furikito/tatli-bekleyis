@@ -6,7 +6,7 @@
 'use strict';
 (() => {
 
-const APP_VERSION = '2.2.0';
+const APP_VERSION = '2.3.0';
 const BRAND = { tr: 'Tatlı Bekleyiş', en: 'Sweet Bump' };
 const TAGLINE = { tr: 'Gebelikte Şeker Takibi', en: 'Gestational Diabetes Tracker' };
 
@@ -555,6 +555,7 @@ const TABS = () => [
 function render() {
   document.documentElement.lang = L();
   const app = $('#app');
+  if (ui.link) { drawLink(app); return; }
   if (isDoctor() && !state.onboarded) { app.dataset.tab = 'auth'; app.innerHTML = viewDoctorAuth(); return; }
   if (!state.onboarded) { app.innerHTML = viewOnboarding(); return; }
   const tabs = isDoctor() ? DTABS() : TABS(), views = isDoctor() ? DVIEWS : VIEWS;
@@ -1648,6 +1649,8 @@ const cErr = e => ({
   network: tt('İnternet bağlantısı yok. Lütfen tekrar deneyin.', 'No internet connection. Please try again.'),
   invalid_credentials: tt('E-posta ya da şifre hatalı.', 'Wrong email or password.'),
   email_taken: tt('Bu e-postayla zaten bir hesap var. “Giriş yap” sekmesini kullanın.', 'An account with this email already exists. Use “Sign in”.'),
+  same_password: tt('Yeni şifre eskisiyle aynı olamaz.', 'The new password must be different from the old one.'),
+  link_expired: tt('Bu bağlantının süresi dolmuş ya da bağlantı daha önce kullanılmış.', 'This link has expired or has already been used.'),
   weak_password: tt('Şifre en az 6 karakter olmalı.', 'Password must be at least 6 characters.'),
   invalid_email: tt('Geçerli bir e-posta adresi girin.', 'Enter a valid email address.'),
   doctor_not_found: tt('Bu koda ait hekim bulunamadı. Kodu kontrol edin.', 'No doctor found with this code. Please check it.'),
@@ -2049,6 +2052,55 @@ async function patientAuth(form) {
   }
 }
 
+/* ---------------- E-postadaki bağlantıyla dönüş: yeni şifre / hesap onayı ---------------- */
+async function openLink() {
+  const l = window.CloudLink; window.CloudLink = null;
+  if (!l || CL.mode !== 'server') return;
+  if (l.type === 'error') { ui.link = { step: 'expired' }; return render(); }
+  if (l.type !== 'recovery') { ui.link = { step: 'confirmed' }; return render(); }
+  ui.link = { step: 'wait' }; render();
+  try { const rec = await CL.openRecovery(l); ui.link = { step: 'form', rec, email: rec.email }; }
+  catch (e) { ui.link = { step: e.code === 'network' ? 'network' : 'expired', raw: l }; }
+  render();
+}
+function drawLink(app) {
+  const k = ui.link, key = ['link', k.step, k.err || '', k.busy ? 1 : 0, L()].join('|');
+  if (app.dataset.tab === key) return; // arka plandaki çizimler yazılan şifreyi silmesin
+  const old = ['#np-1', '#np-2'].map(s => ($(s) || {}).value || '');
+  app.dataset.tab = key; app.innerHTML = viewLink(k);
+  ['#np-1', '#np-2'].forEach((s, i) => { if ($(s)) $(s).value = old[i]; });
+}
+function viewLink(k) {
+  const alert = (cls, ic, msg) => `<div class="alert ${cls}" role="alert">${icon(ic)}<div class="alert-body">${esc(msg)}</div></div>`;
+  const go = `<button class="btn block" data-act="link-close">${tt('Uygulamayı aç', 'Open the app')}</button>`;
+  const back = tt('Telefon uygulamasını kullanıyorsanız oraya dönün.', 'If you use the phone app, go back to it.');
+  const body = {
+    wait: () => `<h1>${tt('Bağlantı kontrol ediliyor…', 'Checking your link…')}</h1>`,
+    form: () => `<h1>${tt('Yeni şifre belirleyin', 'Choose a new password')}</h1><p class="lead">${esc(k.email || '')}</p>
+      <form id="np-form">
+        <label class="field"><span>${tt('Yeni şifre (en az 6 karakter)', 'New password (at least 6 characters)')}</span><input class="input" id="np-1" type="password" autocomplete="new-password" minlength="6" required></label>
+        <label class="field"><span>${tt('Yeni şifre (tekrar)', 'Repeat new password')}</span><input class="input" id="np-2" type="password" autocomplete="new-password" minlength="6" required></label>
+        ${k.err ? alert('low', 'alert', k.err) : ''}
+        <button class="btn block" type="submit" ${k.busy ? 'disabled' : ''}>${k.busy ? tt('Bekleyin…', 'Please wait…') : tt('Şifreyi değiştir', 'Change password')}</button>
+      </form>`,
+    done: () => `<h1>${tt('Şifreniz değişti', 'Your password has been changed')}</h1><p class="lead">${tt('Artık yeni şifrenizle giriş yapın.', 'Sign in with your new password from now on.')} ${back}</p>${go}`,
+    confirmed: () => `<h1>${tt('E-postanız onaylandı', 'Your email is confirmed')}</h1><p class="lead">${tt('Şimdi e-posta ve şifrenizle giriş yapabilirsiniz.', 'You can now sign in with your email and password.')} ${back}</p>${go}`,
+    network: () => `<h1>${tt('Bağlantı kurulamadı', 'Could not connect')}</h1><p class="lead">${esc(cErr({ code: 'network' }))}</p><button class="btn block" data-act="link-retry">${tt('Tekrar dene', 'Try again')}</button>`,
+    expired: () => `<h1>${tt('Bağlantı geçersiz', 'This link does not work')}</h1><p class="lead">${esc(cErr({ code: 'link_expired' }))} ${tt('Giriş ekranında “Şifremi unuttum”a dokunarak yeni bir bağlantı isteyin.', 'Tap “Forgot password” on the sign-in screen to get a new one.')}</p>${go}`,
+  }[k.step]();
+  return `<div class="ob"><div class="ob-body"><div class="ob-top"><span class="ob-brand">${icon('drop', 'sm')} ${brand()}</span><div class="ob-lang">${seg('lang', [['tr', 'TR'], ['en', 'EN']], L())}</div></div>${body}</div></div>`;
+}
+async function saveNewPassword() {
+  const k = ui.link, p1 = $('#np-1').value, p2 = $('#np-2').value;
+  if (!k || k.busy) return;
+  k.err = p1.length < 6 ? cErr({ code: 'weak_password' }) : p1 !== p2 ? tt('İki şifre aynı değil.', 'The two passwords do not match.') : '';
+  if (k.err) return render();
+  k.busy = true; render();
+  try { await k.rec.save(p1); ui.link = { step: 'done' }; }
+  catch (e) { if (e.code === 'link_expired') ui.link = { step: 'expired' }; else { k.busy = false; k.err = cErr(e); } }
+  render();
+}
+
 /* ---------------- Hekim girişi ---------------- */
 const TITLES = () => EN() ? ['Dr', 'Prof. Dr', 'Assoc. Prof. Dr', 'Asst. Prof. Dr', 'Specialist Dr', 'Dietitian', 'Midwife', 'Nurse'] : ['Op. Dr.', 'Uzm. Dr.', 'Prof. Dr.', 'Doç. Dr.', 'Dr. Öğr. Üyesi', 'Dr.', 'Dyt.', 'Ebe', 'Hemşire'];
 function viewDoctorAuth() {
@@ -2323,9 +2375,13 @@ async function careAct(act, v, el) {
     case 'au-forgot': {
       const email = ($('#au-email') || {}).value || '';
       if (!email.trim()) { toast(tt('Önce e-posta adresinizi yazın', 'Enter your email first')); return true; }
-      try { await CL.resetPassword(email.trim()); toast(tt('Şifre yenileme bağlantısı gönderildi', 'Password reset link sent')); } catch (e) { toast(cErr(e)); }
+      const a = ui.auth = ui.auth || { mode: 'in' }; a.email = email.trim(); a.err = ''; a.info = '';
+      try { await CL.resetPassword(a.email); a.info = CL.mode === 'demo' ? tt('Deneme modunda e-posta gönderilmez.', 'No email is sent in demo mode.') : tt('Bu adresle bir hesap varsa şifre yenileme e-postası gönderildi. Bağlantı tarayıcıda açılır; yeni şifrenizi orada belirleyip buradan giriş yapın.', 'If this address has an account, we sent a reset email. The link opens in your browser: set the new password there, then sign in here.'); } catch (e) { a.err = cErr(e); }
+      if (isDoctor() || !state.onboarded && state.role === 'doctor') render(); else accountSheet();
       return true;
     }
+    case 'link-close': ui.link = null; render(); return true;
+    case 'link-retry': window.CloudLink = ui.link.raw; openLink(); return true;
     case 'code-back': ui.code.step = 1; ui.code.err = ''; codeSheet(); return true;
     case 'code-link': {
       const c = ui.code; c.busy = true; c.err = ''; codeSheet();
@@ -2635,6 +2691,7 @@ document.addEventListener('submit', e => {
   e.preventDefault();
   const f = e.target;
   if (['pt-auth', 'doc-auth', 'code-form', 'chat-form', 'thr-form', 'd-edit-form'].includes(f.id)) { careSubmit(f); return; }
+  if (f.id === 'np-form') { saveNewPassword(); return; }
   if (f.id === 'entry-form') saveEntry(f);
   if (f.id === 'profile-form') {
     state.profile.name = $('#p-name').value.trim(); state.profile.dueDate = $('#p-due').value; state.profile.doctor = $('#p-doc').value.trim();
@@ -2692,4 +2749,5 @@ if (MODE === 'demo' && !state.onboarded && !hashTok.includes('doctor')) {
 render();
 if (state.onboarded) syncReminders(false);
 careInit();
+openLink();
 })();

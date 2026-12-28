@@ -17,6 +17,17 @@ const today = () => { const n = new Date(); return new Date(n.getFullYear(), n.g
 const uuid = () => (crypto.randomUUID ? crypto.randomUUID() : 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => { const r = Math.random() * 16 | 0; return (c === 'x' ? r : (r & 3 | 8)).toString(16); }));
 const nowIso = () => new Date().toISOString();
 
+/* E-postadaki onay / şifre yenileme bağlantısı siteye #access_token=... ile döner.
+   Anahtar okunur okunmaz adres çubuğundan ve geçmişten silinir, yalnızca bellekte kalır. */
+const readLink = () => {
+  if (!/(^|[#&])(access_token|error_code|error)=/.test(location.hash)) return null;
+  const h = new URLSearchParams(location.hash.slice(1));
+  try { history.replaceState(null, '', location.pathname + location.search); } catch (e) { location.hash = ''; }
+  if (h.get('error') || h.get('error_code')) return { type: 'error', code: h.get('error_code') || h.get('error') };
+  return { type: h.get('type') || '', access_token: h.get('access_token'), refresh_token: h.get('refresh_token') };
+};
+window.CloudLink = readLink();
+
 class CloudError extends Error { constructor(code, msg) { super(msg || code); this.code = code; } }
 
 /* ---------------------------------------------------------
@@ -36,12 +47,13 @@ class SupabaseCloud {
     if (/Failed to fetch|NetworkError|network|Load failed|fetch/i.test(m)) return new CloudError('network', m);
     if (/Invalid login credentials/i.test(m)) return new CloudError('invalid_credentials', m);
     if (/already registered|already exists|User already/i.test(m)) return new CloudError('email_taken', m);
+    if (/different from the old password|same_password/i.test(m)) return new CloudError('same_password', m);
     if (/Password should be|weak_password|at least 6/i.test(m)) return new CloudError('weak_password', m);
     if (/Email not confirmed/i.test(m)) return new CloudError('email_not_confirmed', m);
     if (/doctor_not_found/.test(m)) return new CloudError('doctor_not_found', m);
     if (/only_patients/.test(m)) return new CloudError('only_patients', m);
     if (/not_allowed|row-level security|permission denied/i.test(m)) return new CloudError('not_allowed', m);
-    if (/rate limit|too many/i.test(m)) return new CloudError('rate_limited', m);
+    if (/rate limit|too many|for security purposes/i.test(m)) return new CloudError('rate_limited', m);
     return new CloudError('unknown', m);
   }
   async _q(p) { const { data, error } = await p; if (error) throw this._err(error); return data; }
@@ -67,6 +79,24 @@ class SupabaseCloud {
   }
   async signOut() { this.unsubscribe(); await this.sb.auth.signOut(); this._uid = null; }
   async resetPassword(email) { await this._q(this.sb.auth.resetPasswordForEmail(email)); }
+  /* Yenileme bağlantısı: ayrı ve kaydedilmeyen bir oturum kullanır, cihazdaki oturuma dokunmaz. */
+  async openRecovery(link) {
+    const fail = e => { const c = this._err(e); return c.code === 'unknown' && /session|JWT|token|expired|claim/i.test(c.message) ? new CloudError('link_expired', c.message) : c; };
+    const tmp = window.supabase.createClient(CFG.supabaseUrl, CFG.supabaseAnonKey, {
+      auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false, storageKey: 'tb_recovery' },
+    });
+    const { data, error } = await tmp.auth.setSession({ access_token: link.access_token || '', refresh_token: link.refresh_token || '' });
+    if (error) throw fail(error);
+    if (!data || !data.user) throw new CloudError('link_expired');
+    return {
+      email: data.user.email,
+      save: async password => {
+        const r = await tmp.auth.updateUser({ password });
+        if (r.error) throw fail(r.error);
+        try { await tmp.auth.signOut({ scope: 'local' }); } catch (e) { /* şifre zaten değişti */ }
+      },
+    };
+  }
   async profile() { return this._q(this.sb.from('profiles').select('*').eq('id', this._uid).maybeSingle()); }
   async ensureProfile(role, fields) {
     let p = await this.profile();
