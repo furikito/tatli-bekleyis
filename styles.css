@@ -487,6 +487,7 @@ textarea.input { min-height: 72px; resize: none; }
 @media (min-width: 640px) {
   .view > * { max-width: 600px; margin-left: auto; margin-right: auto; }
   .sheet { max-width: 560px; margin: 0 auto; }
+  .ob { padding-left: max(24px, calc(50% - 260px)); padding-right: max(24px, calc(50% - 260px)); }
 }
 
 /* ---------- Ölçüm rehberi (animasyonlu + yazılı) ---------- */
