@@ -1,6 +1,7 @@
 {
   "name": "Tatlı Bekleyiş",
   "short_name": "Tatlı Bekleyiş",
+  "id": "./",
   "lang": "tr",
   "start_url": "./",
   "scope": "./",

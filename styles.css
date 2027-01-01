@@ -856,3 +856,11 @@ button.wg-col:active { transform: scale(.95); }
 .chat-form .send { width: 44px; height: 44px; border-radius: 50%; background: var(--primary); color: var(--on-primary); display: grid; place-items: center; flex: none; }
 .doc-art svg { width: 100%; max-width: 320px; display: block; margin: 0 auto; }
 select.input { appearance: auto; }
+
+/* Telefona kurma adımları */
+.ins-steps { list-style: none; margin: 12px 0 0; padding: 0; display: grid; gap: 14px; }
+.ins-steps li { display: flex; gap: 14px; align-items: flex-start; }
+.ins-steps .li-icon { width: 40px; height: 40px; border-radius: 12px; display: grid; place-items: center; background: var(--primary-container); color: var(--on-primary-container); flex: none; }
+.ins-steps b { display: block; font-size: 15px; }
+.ins-steps span { font-size: 14px; color: var(--muted); }
+a.btn { text-decoration: none; }

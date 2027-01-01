@@ -6,7 +6,7 @@
 'use strict';
 (() => {
 
-const APP_VERSION = '2.3.0';
+const APP_VERSION = '2.4.0'; // tek sürüm kaynağı: APK sürümü ve surum.json derlemede buradan üretilir
 const BRAND = { tr: 'Tatlı Bekleyiş', en: 'Sweet Bump' };
 const TAGLINE = { tr: 'Gebelikte Şeker Takibi', en: 'Gestational Diabetes Tracker' };
 
@@ -26,7 +26,7 @@ const uid = () => Math.random().toString(36).slice(2, 9);
 const qs = new URLSearchParams(location.search);
 // Tanıtım sitesi için adres sonu: #android-demo, #ios-demo-en, #ios-fresh-tr
 const hashTok = location.hash.slice(1).split('-');
-const PLATFORM = qs.get('platform') || ['ios', 'android'].find(p => hashTok.includes(p)) || window.GDM_PLATFORM || (/iPhone|iPad|iPod/.test(navigator.userAgent) ? 'ios' : 'android');
+const PLATFORM = qs.get('platform') || ['ios', 'android'].find(p => hashTok.includes(p)) || window.GDM_PLATFORM || (/iPhone|iPad|iPod/.test(navigator.userAgent) || (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1) ? 'ios' : 'android'); // iPadOS kendini Mac olarak tanıtır
 const MODE = hashTok.includes('demo') ? 'demo' : hashTok.includes('fresh') ? 'fresh' : '';
 const FORCE_LANG = qs.get('lang') || ['tr', 'en'].find(l => hashTok.includes(l)) || '';
 document.documentElement.dataset.platform = PLATFORM;
@@ -74,6 +74,26 @@ const Native = {
   },
 };
 // Yerel taraftan gelen olaylar
+/* ---------------- Site: telefona kurma ve sürüm denetimi ---------------- */
+const SITE_URL = 'https://furikito.github.io/tatli-bekleyis/';
+const APK_URL = SITE_URL + 'TatliBekleyis.apk';
+const WEB = !Native.available && !MODE;                       // tarayıcıda açılan gerçek site
+const STANDALONE = navigator.standalone === true || window.matchMedia('(display-mode: standalone)').matches;
+const PHONE = IOS || /Android/i.test(navigator.userAgent);
+const canInstall = () => WEB && !STANDALONE;
+// Telefonda kayıt başlamadan önce sorulur: iPhone'da Safari ile ana ekran kısayolunun kayıtları ayrıdır
+const installFirst = () => canInstall() && PHONE && !state.onboarded && !state.installSkip;
+let newVersion = '';
+const newer = (a, b) => { const x = String(a).split('.').map(Number), y = b.split('.').map(Number); for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0); return false; };
+async function checkVersion() {
+  if (MODE || Native.ios) return;
+  try {
+    const r = await fetch((Native.android ? SITE_URL : './') + 'surum.json?t=' + Date.now(), { cache: 'no-store' });
+    const v = r.ok && (await r.json()).version;
+    if (/^\d+\.\d+\.\d+$/.test(v || '') && newer(v, APP_VERSION) && v !== newVersion) { newVersion = v; rerender(); }
+  } catch (e) { /* çevrimdışı: sonra yeniden bakılır */ }
+}
+
 window.GDM_onNative = (event, data) => {
   if (event === 'notificationsDenied') toast(tt('Bildirim izni verilmedi. Telefon ayarlarından açabilirsiniz.', 'Notifications are off. You can turn them on in your phone settings.'));
   if (event === 'notificationsGranted') toast(tt('Hatırlatıcılar etkin', 'Reminders are on'));
@@ -86,6 +106,7 @@ window.GDM_onBack = () => {
   if ($('#dialog-root').classList.contains('open')) { closeDialog(false); return true; }
   if ($('#sheet-root').classList.contains('open')) { closeSheet(); return true; }
   if (isDoctor() && ui.dPatient) { ui.dPatient = null; ui.chatLink = null; render(); return true; }
+  if (ui.install) { ui.install = false; render(); return true; }
   if (isDoctor() && state.onboarded && ui.tab !== 'patients') { go('patients'); return true; }
   if (!state.onboarded && ui.ob > 0) { ui.ob--; render(); return true; }
   if (!isDoctor() && state.onboarded && ui.tab !== 'today') { go('today'); return true; }
@@ -556,6 +577,7 @@ function render() {
   document.documentElement.lang = L();
   const app = $('#app');
   if (ui.link) { drawLink(app); return; }
+  if (ui.install || installFirst()) { app.dataset.tab = 'install'; app.innerHTML = viewInstall(); return; }
   if (isDoctor() && !state.onboarded) { app.dataset.tab = 'auth'; app.innerHTML = viewDoctorAuth(); return; }
   if (!state.onboarded) { app.innerHTML = viewOnboarding(); return; }
   const tabs = isDoctor() ? DTABS() : TABS(), views = isDoctor() ? DVIEWS : VIEWS;
@@ -568,7 +590,7 @@ function render() {
   app.innerHTML = `
   <div class="shell${isDoctor() ? ' doctor' : ''}">
     <header class="appbar" id="appbar"><div class="appbar-inner">${v.back ? `<button class="icon-btn back" data-act="d-back" aria-label="${tt('Geri', 'Back')}">${icon('left')}</button>` : ''}<div class="appbar-title">${esc(v.title)}</div><div class="appbar-actions">${v.actions || ''}${chatBtn}</div></div></header>
-    <main class="view" id="view"><h1 class="large-title">${esc(v.title)}</h1>${ui.tab === 'today' ? careBanner() : ''}${v.html}</main>
+    <main class="view" id="view"><h1 class="large-title">${esc(v.title)}</h1>${ui.tab === 'today' || ui.tab === 'patients' ? versionCard() : ''}${ui.tab === 'today' ? careBanner() + installCard() + syncCard() : ''}${v.html}</main>
     <nav class="tabbar" role="tablist">${tabs.map(t => `<button class="tab ${t.id === ui.tab ? 'active' : ''}" role="tab" aria-selected="${t.id === ui.tab}" data-act="tab" data-v="${t.id}"><span class="pill">${icon(t.icon)}${t.badge ? `<i class="nbadge" data-badge="${t.badge}" ${(t.badge === 'alerts' ? openAlertCount() : unreadTotal()) ? '' : 'hidden'}>${t.badge === 'alerts' ? openAlertCount() : unreadTotal()}</i>` : ''}</span><span>${t.label}</span></button>`).join('')}</nav>
   </div>`;
   const view = $('#view'), bar = $('#appbar');
@@ -647,7 +669,7 @@ function viewToday() {
     </div>
     <div class="section-title">${tt('Hatırlatıcılar', 'Reminders')}</div>
     <div class="list">${remHtml}<button class="li" data-act="tab" data-v="profile"><div class="li-text"><div class="li-title" style="color:var(--primary)">${tt('Saatleri düzenle', 'Edit times')}</div></div><div class="li-end">${icon('right', 'sm')}</div></button></div>
-    ${!Native.available ? `<div class="alert info">${icon('info')}<div class="alert-body">${tt('Bu bir önizlemedir. Telefon bildirimleri Android/iOS uygulamasında çalışır.', 'This is a preview. Phone notifications work in the Android/iOS app.')}</div></div>` : ''}
+    ${!Native.available ? `<div class="alert info">${icon('info')}<div class="alert-body">${webReminderNote()}</div></div>` : ''}
     <p class="disclaimer">${tt('Bu uygulama tanı veya tedavi önerisi vermez; insülin/ilaç dozu önermez. Değerlendirme için hekiminize danışın.', 'This app does not diagnose or recommend treatment, and never suggests insulin or medication doses. Ask your doctor to review your readings.')}</p>`,
   };
 }
@@ -1179,10 +1201,11 @@ function viewProfile() {
 
     <div class="section-title">${tt('Yasal ve hakkında', 'Legal and about')}</div>
     <div class="list">
+      ${canInstall() ? `<button class="li" data-act="install"><div class="li-icon">${icon(IOS ? 'share' : 'download', 'sm')}</div><div class="li-text"><div class="li-title">${tt('Telefona kur', 'Install on a phone')}</div><div class="li-sub">${tt('Android uygulaması · iPhone ana ekran kısayolu', 'Android app · iPhone Home Screen shortcut')}</div></div><div class="li-end">${icon('right', 'sm')}</div></button>` : ''}
       <button class="li" data-act="legal" data-v="kvkk"><div class="li-icon">${icon('shield', 'sm')}</div><div class="li-text"><div class="li-title">${tt('KVKK aydınlatma metni', 'Privacy notice')}</div></div><div class="li-end">${icon('right', 'sm')}</div></button>
       <button class="li" data-act="legal" data-v="consent"><div class="li-icon">${icon('check', 'sm')}</div><div class="li-text"><div class="li-title">${tt('Açık rıza', 'Consent')}</div><div class="li-sub">${state.consent ? tt('Onay tarihi: ', 'Given on: ') + esc(state.consent.date) : ''}</div></div><div class="li-end">${icon('right', 'sm')}</div></button>
       <button class="li" data-act="to-doctor"><div class="li-icon">${icon('stethoscope', 'sm')}</div><div class="li-text"><div class="li-title">${tt('Hekim misiniz?', 'Are you a clinician?')}</div><div class="li-sub">${tt('Hekim girişine geç', 'Switch to clinician sign-in')}</div></div><div class="li-end">${icon('right', 'sm')}</div></button>
-      <button class="li" data-act="legal" data-v="about"><div class="li-icon">${icon('info', 'sm')}</div><div class="li-text"><div class="li-title">${tt('Uygulama hakkında', 'About the app')}</div><div class="li-sub">${tt('Sürüm', 'Version')} ${APP_VERSION} · ${IOS ? 'iOS' : 'Android'}</div></div><div class="li-end">${icon('right', 'sm')}</div></button>
+      <button class="li" data-act="legal" data-v="about"><div class="li-icon">${icon('info', 'sm')}</div><div class="li-text"><div class="li-title">${tt('Uygulama hakkında', 'About the app')}</div><div class="li-sub">${tt('Sürüm', 'Version')} ${APP_VERSION} · ${Native.available ? (IOS ? 'iOS' : 'Android') : STANDALONE ? tt('Ana ekran', 'Home screen') : 'Web'}</div></div><div class="li-end">${icon('right', 'sm')}</div></button>
     </div>
     <p class="disclaimer">${syncOn() ? tt('Kayıtlarınız cihazlarınız arasında eşitlenmek üzere sunucuda da saklanır; hekiminiz yalnızca izin verdiklerinizi görür.', 'Your records are also kept on the server to sync your devices; your doctor sees only what you allow.') : care.session && activeLinks().length ? tt('Verileriniz bu telefonda saklanır; yalnızca izin verdiğiniz veriler seçtiğiniz hekimle paylaşılır.', 'Your data is stored on this phone; only what you allow is shared with the doctor you chose.') : tt('Verileriniz yalnızca bu telefonda saklanır; herhangi bir sunucuya gönderilmez.', 'Your data stays on this phone and is never sent to a server.')}${CL.mode === 'demo' && care.session ? tt(' (Deneme modu: sunucu bağlı değil.)', ' (Demo mode: no server connected.)') : ''}</p>`,
   };
@@ -1214,6 +1237,47 @@ const LEGAL = {
     <h4>Photos</h4><p class="muted small">Under the Unsplash License: Suhyeon Choi (pregnancy), Jane Korsak (glucose meter), Brooke Lark (plate). The meter display is blurred so it shows no brand or unit.</p>`) + `<p class="muted small">${tt('Sürüm', 'Version')} ${APP_VERSION}</p>`],
 };
 
+/* ---------------- Telefona kurma ekranı ve kartları ---------------- */
+function webReminderNote() {
+  return IOS ? tt('iPhone kısayolunda hatırlatma bildirimi gelmez. Ölçüm saatlerinizi iPhone’un Saat uygulamasına alarm olarak ekleyin.', 'The iPhone shortcut cannot send reminders. Add your check times as alarms in the iPhone Clock app.')
+    : tt('Sitede hatırlatma bildirimi gelmez. Bildirimler Android uygulamasında çalışır.', 'The website cannot send reminders. Notifications work in the Android app.');
+}
+function viewInstall() {
+  const steps = list => `<ol class="ins-steps">${list.map(([ic, h, t]) => `<li><div class="li-icon">${icon(ic)}</div><div><b>${h}</b><span>${t}</span></div></li>`).join('')}</ol>`;
+  const ios = `<div class="card"><div class="card-title">${tt('iPhone ve iPad', 'iPhone and iPad')}</div>${steps([
+    ['share', tt('Paylaş simgesine dokunun', 'Tap the Share icon'), tt('Safari’de ekranın altındadır. Görünmüyorsa önce ••• simgesine dokunun.', 'It is at the bottom of Safari. If you cannot see it, tap ••• first.')],
+    ['plus', tt('“Ana Ekrana Ekle”yi seçin', 'Choose “Add to Home Screen”'), tt('Listede yoksa aşağı kaydırın. “Web Uygulaması Olarak Aç” seçeneği çıkarsa açık kalsın.', 'Scroll down if you do not see it. If “Open as Web App” appears, leave it on.')],
+    ['check', tt('“Ekle”ye dokunun', 'Tap “Add”'), tt('Bundan sonra uygulamayı ana ekrandaki simgeden açın ve kayda orada başlayın.', 'From now on, open the app from its Home Screen icon and start logging there.')],
+  ])}<div class="alert info" style="margin:12px 0 0">${icon('info')}<div class="alert-body">${tt('Instagram, WhatsApp gibi bir uygulamanın içinden açtıysanız önce sayfayı Safari’de açın.', 'If you opened this inside an app such as Instagram or WhatsApp, open the page in Safari first.')}</div></div></div>`;
+  const and = `<div class="card"><div class="card-title">${tt('Android telefon', 'Android phone')}</div>${steps([
+    ['download', tt('Uygulamayı indirin', 'Download the app'), tt('Tarayıcı uyarı gösterirse indirmeyi onaylayın.', 'If the browser shows a warning, confirm the download.')],
+    ['check', tt('İnen dosyayı açıp kurun', 'Open the file and install it'), tt('Telefon sorarsa tarayıcınıza “Bilinmeyen uygulamaları yükle” izni verin; kurulumdan sonra bu izni kapatabilirsiniz.', 'If asked, allow your browser to “Install unknown apps”; you can turn this off again afterwards.')],
+  ])}<a class="btn block" style="margin-top:12px" href="${APK_URL}">${icon('download', 'sm')} ${tt('Android uygulamasını indir (APK)', 'Download the Android app (APK)')}</a></div>`;
+  return `<div class="ob"><div class="ob-body">
+    <div class="ob-top"><span class="ob-brand">${icon('drop', 'sm')} ${brand()}</span><div class="ob-lang">${seg('lang', [['tr', 'TR'], ['en', 'EN']], L())}</div></div>
+    <h1>${tt('Telefonunuza kurun', 'Install it on your phone')}</h1>
+    <p class="lead">${PHONE ? tt('Simgesinden tek dokunuşla açılır, tam ekran çalışır.', 'Opens full screen with one tap on its icon.') : `${tt('Telefonunuzun tarayıcısında şu adresi açın:', 'Open this address in your phone’s browser:')} <b>${SITE_URL.replace('https://', '').replace(/\/$/, '')}</b>`}</p>
+    ${PHONE ? (IOS ? ios : and) : and + ios}
+    ${IOS && state.onboarded && !syncOn() ? `<div class="alert low">${icon('alert')}<div class="alert-body">${tt('Bu tarayıcıdaki kayıtlar kısayola kendiliğinden geçmez. Önce Profil → Cihazlarımı eşitle bölümünden eşitlemeyi açın, sonra kısayolda aynı hesapla girin.', 'Records in this browser do not move to the shortcut by themselves. First turn on sync in Profile → Sync my devices, then sign in with the same account in the shortcut.')}</div></div>` : ''}
+    </div><button class="btn text block" data-act="install-skip">${state.onboarded ? tt('Geri dön', 'Go back') : tt('Tarayıcıda devam et', 'Continue in the browser')}</button></div>`;
+}
+const hintCard = (ic, title, text, btn, hide) => `<div class="card"><div class="row" style="align-items:flex-start"><div class="li-icon big">${icon(ic)}</div><div class="grow"><div class="card-title">${title}</div><div class="muted small">${text}</div></div></div><div class="btn-row" style="margin-top:12px">${hide ? `<button class="btn text" data-act="hint-hide" data-v="${hide}">${tt('Gizle', 'Hide')}</button>` : ''}${btn}</div></div>`;
+function installCard() {
+  if (!canInstall() || !PHONE || (state.hintsOff || {}).install) return '';
+  return hintCard(IOS ? 'share' : 'download', tt('Telefona kur', 'Install on your phone'), IOS ? tt('Ana ekranınıza ekleyin. Safari, uzun süre açılmayan sitelerin kayıtlarını silebilir.', 'Add it to your Home Screen. Safari may delete records of sites you have not opened for a while.') : tt('Hatırlatma bildirimleri için Android uygulamasını kurun.', 'Install the Android app to get reminders.'),
+    `<button class="btn tonal" data-act="install">${tt('Nasıl kurulur?', 'Show me how')}</button>`, 'install');
+}
+function syncCard() {
+  if (MODE || CL.mode !== 'server' || !care.ready || care.session || syncOn() || (state.hintsOff || {}).sync) return '';
+  return hintCard('chart', tt('Site ve telefon aynı kayıtları göstersin', 'Show the same records on website and phone'), tt('İkisinde de aynı hesapla girin; birine yazdığınız ölçüm diğerinde de görünür.', 'Sign in to the same account on both; a reading entered on one also appears on the other.'),
+    `<button class="btn tonal" data-act="c-sync">${tt('Eşitlemeyi aç', 'Turn on sync')}</button>`, 'sync');
+}
+function versionCard() {
+  if (!newVersion) return '';
+  return hintCard('download', tt(`Yeni sürüm hazır: ${newVersion}`, `New version available: ${newVersion}`), Native.android ? tt('İndirip üzerine kurun; kayıtlarınız silinmez.', 'Download and install over this one; your records are kept.') : tt('Yenileyince site güncellenir; kayıtlarınız silinmez.', 'Refresh to update; your records are kept.'),
+    Native.android ? `<a class="btn tonal" href="${APK_URL}">${tt('İndir', 'Download')}</a>` : `<button class="btn tonal" data-act="reload">${tt('Yenile', 'Refresh')}</button>`, '');
+}
+
 /* ---------------- Karşılama (onboarding) ---------------- */
 function viewOnboarding() {
   const step = ui.ob, dots = `<div class="dots">${[0, 1, 2, 3].map(i => `<i class="${i === step ? 'on' : ''}"></i>`).join('')}</div>`;
@@ -1227,10 +1291,10 @@ function viewOnboarding() {
     <p class="lead">${tt('Ölçümlerinizi kaydedin, hedefte kalın ve hekiminizle kolayca paylaşın.', 'Log your readings, stay in target and share them with your doctor in one tap.')}</p>
     <div class="ob-feat"><div class="li-icon">${icon('drop')}</div><div><b>${tt('Kolay ölçüm girişi', 'Quick logging')}</b><span>${tt('Açlık ve 3 tokluk ölçümü, hedefe göre renkli', 'Fasting and 3 after-meal readings, colour-coded by target')}</span></div></div>
     <div class="ob-feat"><div class="li-icon">${icon('play', 'fill')}</div><div><b>${tt('Animasyonlu ölçüm rehberi', 'Animated how-to guide')}</b><span>${tt('Kan şekeri nasıl ölçülür, adım adım', 'How to check your blood sugar, step by step')}</span></div></div>
-    <div class="ob-feat"><div class="li-icon">${icon('bell')}</div><div><b>${tt('Hatırlatıcılar', 'Reminders')}</b><span>${tt('Ölçüm saatlerinde bildirim', 'Notifications at your check times')}</span></div></div>
+    <div class="ob-feat"><div class="li-icon">${icon('bell')}</div><div><b>${tt('Hatırlatıcılar', 'Reminders')}</b><span>${Native.available ? tt('Ölçüm saatlerinde bildirim', 'Notifications at your check times') : tt('Ölçüm saatleriniz tek listede', 'Your check times in one list')}</span></div></div>
     <div class="ob-feat"><div class="li-icon">${icon('food')}</div><div><b>${tt('Türk mutfağıyla tabak hesabı', 'Plate builder with Turkish dishes')}</b><span>${tt('Öğün başına karbonhidrat', 'Carbohydrates per meal')}</span></div></div>
     <div class="ob-feat"><div class="li-icon">${icon('report')}</div><div><b>${tt('Hekim raporu', 'Doctor report')}</b><span>${tt('14 günlük özet, tek dokunuşla paylaş', '14-day summary, shared in one tap')}</span></div></div>
-    </div>${dots}<button class="btn block" data-act="ob-next">${tt('Başlayalım', 'Get started')}</button><button class="btn text block ob-doc" data-act="ob-doctor">${icon('stethoscope', 'sm')} ${tt('Hekim misiniz? Hekim girişi', 'Are you a clinician? Sign in here')}</button></div>`;
+    </div>${dots}<button class="btn block" data-act="ob-next">${tt('Başlayalım', 'Get started')}</button>${canInstall() ? `<button class="btn text block" data-act="install">${icon('download', 'sm')} ${tt('Telefona kur', 'Install on a phone')}</button>` : ''}<button class="btn text block ob-doc" data-act="ob-doctor">${icon('stethoscope', 'sm')} ${tt('Hekim misiniz? Hekim girişi', 'Are you a clinician? Sign in here')}</button></div>`;
   if (step === 1) return `<div class="ob"><div class="ob-body">
     <div class="ob-art">${ILL.privacy()}</div>
     <h1>${tt('Gizliliğiniz önemli', 'Your privacy matters')}</h1>
@@ -1255,9 +1319,9 @@ function viewOnboarding() {
   return `<div class="ob"><div class="ob-body">
     <div class="ob-art">${ILL.bell()}</div>
     <h1>${tt('Hatırlatıcılar', 'Reminders')}</h1>
-    <p class="lead">${tt('Ölçüm saatlerinde size bildirim gönderelim. Saatleri daha sonra Profil\'den değiştirebilirsiniz.', 'We will remind you at your check times. You can change them later in Profile.')}</p>
+    <p class="lead">${!Native.available && !MODE ? webReminderNote() : tt('Ölçüm saatlerinde size bildirim gönderelim. Saatleri daha sonra Profil\'den değiştirebilirsiniz.', 'We will remind you at your check times. You can change them later in Profile.')}</p>
     <div class="list">${state.reminders.map(r => `<div class="li"><div class="li-icon">${icon('bell', 'sm')}</div><div class="li-text"><div class="li-title">${esc(remLabel(r))}</div></div><input class="input" style="width:110px;min-height:40px;padding:6px 10px" type="time" data-change="ob-rem-time" data-id="${r.id}" value="${esc(r.time)}">${sw('rem-toggle-ob', r.on, `data-id="${r.id}"`)}</div>`).join('')}</div>
-    </div>${dots}<div class="btn-row"><button class="btn text" data-act="ob-back">${tt('Geri', 'Back')}</button><button class="btn" data-act="ob-finish">${icon('bell', 'sm')} ${tt('Bildirimlere izin ver', 'Allow notifications')}</button></div></div>`;
+    </div>${dots}<div class="btn-row"><button class="btn text" data-act="ob-back">${tt('Geri', 'Back')}</button><button class="btn" data-act="ob-finish">${!Native.available && !MODE ? tt('Bitir', 'Finish') : `${icon('bell', 'sm')} ${tt('Bildirimlere izin ver', 'Allow notifications')}`}</button></div></div>`;
 }
 
 /* ---------------- Ölçüm rehberi (animasyonlu + yazılı) ---------------- */
@@ -2656,11 +2720,15 @@ document.addEventListener('click', async e => {
       if (ui.ob === 1) state.consent = { date: fmtFull(today()), version: '1.0', lang: L() };
       ui.ob = Math.min(3, ui.ob + 1); render(); break;
     }
+    case 'install': ui.install = true; render(); break;
+    case 'install-skip': ui.install = false; state.installSkip = true; save(); render(); break;
+    case 'hint-hide': state.hintsOff = { ...(state.hintsOff || {}), [v]: true }; save(); render(); break;
+    case 'reload': location.reload(); break;
     case 'ob-back': ui.ob = Math.max(0, ui.ob - 1); render(); break;
     case 'ob-ppmode': state.settings.ppMode = v; el.parentElement.querySelectorAll('button').forEach(b => b.classList.toggle('on', b === el)); break;
     case 'ob-finish':
       state.onboarded = true; state.createdAt = dkey(today()); save(); syncReminders(true); ui.tab = 'today'; render();
-      if (!Native.available) toast(tt('Hoş geldiniz! Bildirimler telefonda çalışır.', 'Welcome! Notifications work in the phone app.')); break;
+      if (!Native.available) toast(tt('Hoş geldiniz!', 'Welcome!')); break;
     default: careAct(act, v, el);
   }
 });
@@ -2746,7 +2814,11 @@ if (MODE === 'demo' && !state.onboarded && !hashTok.includes('doctor')) {
   loadDemo();
 }
 
+if (WEB && hashTok.includes('kur')) ui.install = true; // …/#kur doğrudan kurulum ekranını açar
 render();
+checkVersion();
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') checkVersion(); });
+if (WEB && 'serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) navigator.serviceWorker.register('sw.js').catch(e => console.warn('sw', e));
 if (state.onboarded) syncReminders(false);
 careInit();
 openLink();
